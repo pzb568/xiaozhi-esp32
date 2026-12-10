@@ -236,10 +236,11 @@ public:
     virtual AudioCodec* GetAudioCodec() override {
 #ifdef AUDIO_I2S_METHOD_DUPLEX
         // 全双工：INMP441 与 MAX98357 共用 BCLK/WS
+        // 本板的 INMP441 需要 64-SCK 立体声帧布局（SCK = 采样率 × 64）
         static NoAudioCodecDuplex audio_codec(
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS,
-            AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
+            AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, true);
         // 麦克风输入增益 ×8 + tanh 软压缩（在 no_audio_codec.cc Read 中应用），
         // 2026-10-06 真机实证唤醒成功所用的配置
         audio_codec.SetInputGain(AUDIO_INPUT_GAIN);
