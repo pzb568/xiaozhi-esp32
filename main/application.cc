@@ -20,14 +20,6 @@
 #include <cstring>
 #include <limits>
 
-// WakeNet has no AEC: only enable it during playback on boards that need it
-// (the C6 dev kit has no AFE wake word), otherwise keep upstream behaviour.
-#ifdef CONFIG_BOARD_TYPE_WAVESHARE_ESP32_C6_DEV_KIT_N16
-#define WAKE_WORD_DURING_PLAYBACK() true
-#else
-#define WAKE_WORD_DURING_PLAYBACK() audio_service_.IsAfeWakeWord()
-#endif
-
 #define TAG "Application"
 
 Application::Application() : notify_player_(audio_service_) {
@@ -1094,15 +1086,18 @@ void Application::HandleStateChangedEvent() {
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(WAKE_WORD_DURING_PLAYBACK());
+                // Only AFE wake word can be detected in speaking mode, unless the
+                // board opts in to wake word detection during playback.
+                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord() ||
+                                                       board.ShouldDetectWakeWordDuringPlayback());
             }
             audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(WAKE_WORD_DURING_PLAYBACK());
+            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord() ||
+                                                   board.ShouldDetectWakeWordDuringPlayback());
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
@@ -1205,7 +1200,7 @@ void Application::StartListeningAudio() {
 void Application::ConfigureWakeWordForListening() {
 #ifdef CONFIG_WAKE_WORD_DETECTION_IN_LISTENING
     // Enable wake word detection in listening mode (configured via Kconfig)
-    audio_service_.EnableWakeWordDetection(WAKE_WORD_DURING_PLAYBACK());
+    audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
 #else
     // Disable wake word detection in listening mode
     audio_service_.EnableWakeWordDetection(false);
@@ -1221,7 +1216,9 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     audio_service_.EnableVoiceProcessing(false);
-    audio_service_.EnableWakeWordDetection(WAKE_WORD_DURING_PLAYBACK());
+    // Upstream behaviour on purpose: the notification path releases the wake
+    // word model right after, so enabling detection here would be undone.
+    audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
     audio_service_.ReleaseWakeWordResources();
     while (audio_service_.PopPacketFromSendQueue()) {
         // Discard microphone audio left over from a previous conversation.

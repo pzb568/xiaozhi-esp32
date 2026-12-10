@@ -79,6 +79,10 @@ public:
     virtual bool GetTemperature(float& esp32temp);
     virtual Display* GetDisplay();
     virtual Camera* GetCamera();
+    // Whether wake word detection should keep running while the device is playing
+    // audio. Boards whose wake word engine cannot run during playback opt in here;
+    // the default (false) keeps the upstream behaviour of relying on an AFE engine.
+    virtual bool ShouldDetectWakeWordDuringPlayback() const { return false; }
     virtual NetworkInterface* GetNetwork() = 0;
     virtual void StartNetwork() = 0;
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) { (void)callback; }

@@ -257,6 +257,10 @@ public:
         return display_;
     }
 
+    // This board has no AFE, so playback runs on the standalone WakeNet path:
+    // keep wake word detection enabled while speaking so the user can interrupt.
+    virtual bool ShouldDetectWakeWordDuringPlayback() const override { return true; }
+
     virtual Led* GetLed() override {
         static SingleLed led(BUILTIN_LED_GPIO);
         return &led;
