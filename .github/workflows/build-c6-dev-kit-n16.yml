@@ -61,8 +61,7 @@ jobs:
             0x8000   build/partition_table/partition-table.bin \
             0xd000   build/ota_data_initial.bin \
             0x10000  build/srmodels.bin \
-            0x100000 build/xiaozhi.bin \
-            0x700000 build/generated_assets.bin
+            0x100000 build/xiaozhi.bin
           ls -lh build/merged-full.bin
 
       - name: Upload firmware
@@ -72,7 +71,6 @@ jobs:
           path: |
             build/merged-full.bin
             build/srmodels.bin
-            build/generated_assets.bin
             build/partition_table/partition-table.bin
             build/xiaozhi.bin
             build/xiaozhi.elf
