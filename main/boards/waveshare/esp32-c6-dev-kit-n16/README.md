@@ -136,9 +136,32 @@ Elegoo 遥控器）预置了按键映射：
 ```bash
 # 安装 ESP-IDF v6.0.x 后
 cd xiaozhi-esp32
-python scripts/build.py waveshare/esp32-c6-dev-kit-n16 --name esp32-c6-dev-kit-n16
+python scripts/build.py waveshare/esp32-c6-dev-kit-n16 --name esp32-c6-dev-kit-n16 --language zh-CN --wake-word nihaoxiaozhi
 # 产物：build/merged-binary.bin
 ```
+
+## 语言与唤醒词
+
+语言和唤醒词不在板级 `config.json` 里固定，而是由构建脚本按 `--language` /
+`--wake-word` 选择（上游约定：见 `scripts/tests/test_build.py`）。
+
+```bash
+# 中文固件 + “你好小智”唤醒词
+python scripts/build.py waveshare/esp32-c6-dev-kit-n16 --name esp32-c6-dev-kit-n16 --language zh-CN --wake-word nihaoxiaozhi
+
+# 英文固件（不带 --language 时的默认语言），ESP32-C6 默认唤醒词为 hiesp
+python scripts/build.py waveshare/esp32-c6-dev-kit-n16 --name esp32-c6-dev-kit-n16
+```
+
+- 不带 `--language` 时默认语言是 **en-US**（英文），中文需显式传 `--language zh-CN`。
+- 不带 `--wake-word` 时按语言选模型：`zh-CN` / `zh-TW` 用 `nihaoxiaozhi`，
+  其它语言用 `hiesp`；ESP32-C6 只支持 WakeNet9s 模型，`nihaoxiaozhi`
+  会被解析为 `wn9s_nihaoxiaozhi`。
+- 可选值用 `python scripts/build.py --list-languages` 和
+  `python scripts/build.py --list-wake-words` 查询（后者需要已加载 ESP-IDF 环境）。
+
+手动使用 `idf.py` 构建时，请选择
+`Xiaozhi Assistant -> Board Type -> Waveshare ESP32-C6-DEV-KIT-N16`，并自行配置语言和唤醒词。
 
 ## 烧录
 

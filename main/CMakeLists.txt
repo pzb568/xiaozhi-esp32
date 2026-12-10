@@ -1208,6 +1208,14 @@ if(CONFIG_BOARD_TYPE_JIUCHUAN)
         sdmmc
     )
 endif()
+# The C6-DEV-KIT-N16 board drives an IR LED straight from the RMT peripheral
+# (boards/waveshare/esp32-c6-dev-kit-n16/ir_transmitter.cc). Other boards only
+# reach RMT through espressif/led_strip, so keep the driver out of their builds.
+if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_C6_DEV_KIT_N16)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA
+        esp_driver_rmt
+    )
+endif()
 # The Otto camera board uses the USB Serial/JTAG host connection to detect
 # charging from a USB port. The board is ESP32-S3 only, so require the driver
 # on that target and keep other target builds unchanged.

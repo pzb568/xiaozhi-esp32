@@ -4,11 +4,6 @@
   "selection_basis": "Representative chip, network, display and audio build paths across widely used boards.",
   "variants": [
     {
-      "board": "waveshare/esp32-c6-dev-kit-n16",
-      "name": "esp32-c6-dev-kit-n16",
-      "reason": "Primary target of c6-dev-kit-n16-upstream-sync branch (ESP32-C6, model partition)"
-    },
-    {
       "board": "xmini/c3",
       "name": "xmini-c3",
       "reason": "Most active C3 board; OLED, lightweight wake word detection and power saving"
