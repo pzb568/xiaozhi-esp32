@@ -106,9 +106,11 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
         .slot_cfg = {
             .data_bit_width = I2S_DATA_BIT_WIDTH_32BIT,
             .slot_bit_width = I2S_SLOT_BIT_WIDTH_AUTO,
-            // 立体声帧结构：WS = SCK/64，INMP441 内部过采样率恢复为设计值 64
-            .slot_mode = I2S_SLOT_MODE_STEREO,
-            .slot_mask = I2S_STD_SLOT_BOTH,
+            // 槽位模式跟随 stereo_slots_：仅门控的板子用立体声帧结构
+            // （WS = SCK/64，INMP441 内部过采样率恢复为设计值 64），
+            // 其余板子保持上游的 mono/LEFT，与软件单声道通路一致。
+            .slot_mode = stereo_slots_ ? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO,
+            .slot_mask = stereo_slots_ ? I2S_STD_SLOT_BOTH : I2S_STD_SLOT_LEFT,
             .ws_width = I2S_DATA_BIT_WIDTH_32BIT,
             .ws_pol = false,
             .bit_shift = true,
@@ -297,7 +299,8 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
             buffer[i * 2 + 1] = value;
         }
         ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * 2 * sizeof(int32_t), &bytes_written, portMAX_DELAY));
-        return samples;
+        // 返回值与入参 samples 同单位：已写入硬件的帧数（立体声帧含两个 32bit 槽）。
+        return bytes_written / (2 * sizeof(int32_t));
     }
 
     std::vector<int32_t> buffer(samples);
@@ -473,7 +476,14 @@ void NoAudioCodec::EnableInput(bool enable) {
     }
     if (enable) {
         ESP_ERROR_CHECK(i2s_channel_enable(rx_handle_));
-        rx_warmup_frames_ = stereo_slots_ ? 2 * input_sample_rate_ : 0;
+        // 冷启动（上电后首次启用）丢弃约 2 秒饱和直流瞬态；
+        // 之后每轮对话重新启用只丢 ~200ms，避免削掉说话开头。
+        if (stereo_slots_) {
+            rx_warmup_frames_ = input_cold_start_ ? 2 * input_sample_rate_ : input_sample_rate_ / 5;
+        } else {
+            rx_warmup_frames_ = 0;
+        }
+        input_cold_start_ = false;
     } else {
         ESP_ERROR_CHECK(i2s_channel_disable(rx_handle_));
     }

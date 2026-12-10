@@ -19,6 +19,9 @@ protected:
     int stereo_slot_index_ = 0;
     // 启用输入后需丢弃的帧数（INMP441 启动瞬态）
     int rx_warmup_frames_ = 0;
+    // 首次启用输入标志：冷启动需要较长的 warmup 丢弃上电瞬态，
+    // 之后每轮对话重新启用输入只需很短的预热，否则会削掉说话开头。
+    bool input_cold_start_ = true;
 
     virtual int Write(const int16_t* data, int samples) override;
     virtual int Read(int16_t* dest, int samples) override;
