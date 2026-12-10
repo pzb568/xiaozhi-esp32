@@ -28,8 +28,10 @@ UartNecRemote::UartNecRemote(uart_port_t uart_num, gpio_num_t tx_pin, gpio_num_t
     // RX 缓冲区 2KB
     ESP_ERROR_CHECK(uart_driver_install(uart_num_, 2048, 0, 0, nullptr, 0));
 
-    BaseType_t ret = xTaskCreate(TaskEntry, "uart_nec", 4096, this, 5, &task_handle_);
-    ESP_ERROR_CHECK(ret == pdPASS ? ESP_OK : ESP_FAIL);
+    if (xTaskCreate(TaskEntry, "uart_nec", 4096, this, 5, &task_handle_) != pdPASS) {
+        task_handle_ = nullptr;
+        ESP_LOGE(TAG, "IR receive task not created (out of memory) — remote control disabled");
+    }
     ESP_LOGI(TAG, "NEC IR transceiver ready: uart=%d tx=%d rx=%d baud=%d",
              uart_num_, tx_pin_, rx_pin_, baud_rate_);
 }
@@ -123,11 +125,25 @@ void UartNecRemote::ProcessFrame(const uint8_t* data, size_t len) {
         return;
     }
 
-    // 格式 A：标准 4 字节 NEC 序列 [addr_l][addr_h][cmd][~cmd]
-    // 在帧内搜索（部分模块会加帧头）
+    // 格式 B：YS-IRTM 3 字节原生输出 [用户码1][用户码2][命令码]
+    // 先按 3 字节分组判定，避免把两组 3 字节帧误读成一条 4 字节 NEC。
+    // 连续按键会输出多组，取最后一组。
+    // 约定：先传输的字节作高字节，与 SendNec(u1=高, u2=低) 一致，
+    // 日志里读到的 addr 原样回填 MCP 工具即可复现同一帧。
+    if (len >= 3 && len % 3 == 0) {
+        size_t i = len - 3;
+        uint16_t address = static_cast<uint16_t>((data[i] << 8) | data[i + 1]);
+        if (DispatchCommand(address, data[i + 2])) {
+            return;
+        }
+    }
+
+    // 格式 A：标准 4 字节 NEC 序列 [addr][~addr][cmd][~cmd]
+    // 在帧内搜索（部分模块会加帧头）。地址取两字节原序（先传输的在高位），
+    // 因此 8 位地址的遥控器（如 0x00 0xFF）在日志中显示为 0x00FF。
     for (size_t i = 0; i + 4 <= len; ++i) {
-        const uint8_t addr_l = data[i];
-        const uint8_t addr_h = data[i + 1];
+        const uint8_t addr_first = data[i];
+        const uint8_t addr_second = data[i + 1];
         const uint8_t cmd = data[i + 2];
         const uint8_t cmd_inv = data[i + 3];
 
@@ -135,18 +151,8 @@ void UartNecRemote::ProcessFrame(const uint8_t* data, size_t len) {
             continue;
         }
 
-        uint16_t address = static_cast<uint16_t>(addr_l | (addr_h << 8));
+        uint16_t address = static_cast<uint16_t>((addr_first << 8) | addr_second);
         if (DispatchCommand(address, cmd)) {
-            return;
-        }
-    }
-
-    // 格式 B：YS-IRTM 3 字节输出 [用户码1][用户码2][命令码]
-    // 帧长为 3 的倍数时取最后一组（连续按键会输出多组）
-    if (len >= 3 && len % 3 == 0) {
-        size_t i = len - 3;
-        uint16_t address = static_cast<uint16_t>((data[i] << 8) | data[i + 1]);
-        if (DispatchCommand(address, data[i + 2])) {
             return;
         }
     }
@@ -156,10 +162,12 @@ void UartNecRemote::ProcessFrame(const uint8_t* data, size_t len) {
         return;
     }
 
-    // 无法识别，打印原始帧帮助调试
-    char hex[kMaxFrameLen * 3 + 1] = {0};
-    for (size_t i = 0; i < len; ++i) {
-        snprintf(hex + i * 3, 4, "%02X ", data[i]);
+    // 无法识别的帧：仅 DEBUG 级别打印原始字节（正常按键走上面的 IR-NEC 日志，避免刷屏）
+    if (esp_log_level_get(TAG) >= ESP_LOG_DEBUG) {
+        char hex[kMaxFrameLen * 3 + 1] = {0};
+        for (size_t i = 0; i < len; ++i) {
+            snprintf(hex + i * 3, 4, "%02X ", data[i]);
+        }
+        ESP_LOGD(TAG, "Unparsed IR frame (%u bytes): %s", (unsigned)len, hex);
     }
-    ESP_LOGI(TAG, "Unparsed IR frame (%u bytes): %s", (unsigned)len, hex);
 }

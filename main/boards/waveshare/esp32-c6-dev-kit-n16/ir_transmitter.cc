@@ -12,6 +12,7 @@
 #include <esp_log.h>
 #include <esp_check.h>
 #include <string.h>
+#include <strings.h>   // strcasecmp（newlib 不在 <string.h> 里声明）
 #include <vector>
 
 #define TAG "ir_transmitter"
@@ -49,12 +50,11 @@ static const uint32_t kNecOneSpace = 1690;
 static const uint32_t kNecZeroSpace = 560;
 
 IrTransmitter::IrTransmitter(gpio_num_t tx_pin) : tx_pin_(tx_pin) {
-    ESP_LOGI(TAG, "=== IR RMT init START on GPIO%d ===", tx_pin_);
     rmt_tx_channel_config_t tx_cfg = {};
     tx_cfg.gpio_num = tx_pin_;
     tx_cfg.clk_src = RMT_CLK_SRC_DEFAULT;
     tx_cfg.resolution_hz = 1000000;
-    tx_cfg.mem_block_symbols = 48;
+    tx_cfg.mem_block_symbols = 48;   // ESP32-C6 每通道上限（soc_caps: 48 words/channel）
     tx_cfg.trans_queue_depth = 4;
     tx_cfg.intr_priority = 1;
     esp_err_t err = rmt_new_tx_channel(&tx_cfg, &tx_channel_);
@@ -62,7 +62,6 @@ IrTransmitter::IrTransmitter(gpio_num_t tx_pin) : tx_pin_(tx_pin) {
         ESP_LOGE(TAG, "rmt_new_tx_channel FAILED: 0x%x (%s)", err, esp_err_to_name(err));
         return;
     }
-    ESP_LOGI(TAG, "rmt_new_tx_channel OK");
 
     rmt_carrier_config_t carrier_cfg = {};
     carrier_cfg.frequency_hz = 38000;
@@ -73,7 +72,6 @@ IrTransmitter::IrTransmitter(gpio_num_t tx_pin) : tx_pin_(tx_pin) {
         ESP_LOGE(TAG, "rmt_apply_carrier FAILED: 0x%x (%s)", err, esp_err_to_name(err));
         return;
     }
-    ESP_LOGI(TAG, "rmt_apply_carrier OK");
 
     rmt_copy_encoder_config_t enc_cfg = {};
     err = rmt_new_copy_encoder(&enc_cfg, &copy_encoder_);
@@ -81,17 +79,15 @@ IrTransmitter::IrTransmitter(gpio_num_t tx_pin) : tx_pin_(tx_pin) {
         ESP_LOGE(TAG, "rmt_new_copy_encoder FAILED: 0x%x (%s)", err, esp_err_to_name(err));
         return;
     }
-    ESP_LOGI(TAG, "rmt_new_copy_encoder OK");
 
     err = rmt_enable(tx_channel_);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "rmt_enable FAILED: 0x%x (%s)", err, esp_err_to_name(err));
         return;
     }
-    ESP_LOGI(TAG, "rmt_enable OK");
 
     ready_ = true;
-    ESP_LOGI(TAG, "=== IR transmitter READY on GPIO%d (38kHz carrier) ===", tx_pin_);
+    ESP_LOGI(TAG, "IR transmitter ready: gpio=%d, 38kHz carrier, 48 symbols/channel", (int)tx_pin_);
 }
 
 IrTransmitter::~IrTransmitter() {
@@ -103,7 +99,8 @@ IrTransmitter::~IrTransmitter() {
     }
 }
 
-// 发送一段 symbols（<=44 个，单个 RMT 内存块内），阻塞等待完成
+// 把一段 symbols 交给 RMT 并发完再返回。帧长超过内存块（C6 每通道 48 symbols，乒乓阈值 24）
+// 时由 copy encoder 自动续写，调用方无需手动分段。等待上限 1000ms。
 static bool TransmitChunk(rmt_channel_handle_t chan, rmt_encoder_handle_t enc,
                           const rmt_symbol_word_t* symbols, size_t count) {
     rmt_transmit_config_t tx_cfg = {};
@@ -157,10 +154,16 @@ class PulseBuilder {
 public:
     uint32_t* buf_;
     size_t count_ = 0;   // 脉冲对数量
+    size_t cap_;         // buf_ 能容纳的脉冲对上限
+    bool overflow_ = false;
 
-    explicit PulseBuilder(uint32_t* buf) : buf_(buf) {}
+    PulseBuilder(uint32_t* buf, size_t cap) : buf_(buf), cap_(cap) {}
 
     void P(uint32_t on, uint32_t off) {
+        if (count_ >= cap_) {   // 越界会写穿 IrTransmitter 成员数组
+            overflow_ = true;
+            return;
+        }
         buf_[count_ * 2] = on;
         buf_[count_ * 2 + 1] = off;
         count_++;
@@ -220,7 +223,7 @@ bool IrTransmitter::SendGree(bool power_on, AcMode mode, int temp, int fan) {
     for (int i = 4; i < 7; i++) sum += s[i] >> 4;
     s[7] = (sum & 0x0F) << 4;
 
-    PulseBuilder pb(pulse_buf_);
+    PulseBuilder pb(pulse_buf_, kMaxPairs);
     pb.P(kGreeHdrMark, kGreeHdrSpace);
     for (int i = 0; i < 4; i++) {
         pb.ByteLsb(s[i], kGreeBitMark, kGreeOneSpace, kGreeZeroSpace);
@@ -235,6 +238,10 @@ bool IrTransmitter::SendGree(bool power_on, AcMode mode, int temp, int fan) {
     }
     pb.P(kGreeBitMark, kGreeMsgSpace);     // 帧尾
 
+    if (pb.overflow_) {
+        ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
+        return false;
+    }
     return SendPulseTrain(pb.buf_, pb.count_);
 }
 
@@ -266,7 +273,7 @@ bool IrTransmitter::SendMidea(bool power_on, AcMode mode, int temp, int fan) {
     s[0] = (uint8_t)(256 - sum);
 
     // 美的协议：整帧发两遍，第二遍为第一遍的反码
-    PulseBuilder pb(pulse_buf_);
+    PulseBuilder pb(pulse_buf_, kMaxPairs);
     for (int pass = 0; pass < 2; pass++) {
         pb.P(kMideaHdrMark, kMideaHdrSpace);
         for (int i = 0; i < 6; i++) {
@@ -276,6 +283,10 @@ bool IrTransmitter::SendMidea(bool power_on, AcMode mode, int temp, int fan) {
         pb.P(kMideaBitMark, kMideaMinGap);
     }
 
+    if (pb.overflow_) {
+        ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
+        return false;
+    }
     return SendPulseTrain(pb.buf_, pb.count_);
 }
 
@@ -309,7 +320,7 @@ bool IrTransmitter::SendHaier(bool power_on, AcMode mode, int temp, int fan) {
     for (int i = 0; i < 8; i++) sum += s[i];
     s[8] = sum;
 
-    PulseBuilder pb(pulse_buf_);
+    PulseBuilder pb(pulse_buf_, kMaxPairs);
     pb.P(kHaierHdrMark, kHaierHdrSpace);      // 双段引导头
     pb.P(kHaierHdrMark2, kHaierHdrSpace2);
     for (int i = 0; i < 9; i++) {
@@ -317,12 +328,16 @@ bool IrTransmitter::SendHaier(bool power_on, AcMode mode, int temp, int fan) {
     }
     pb.P(kHaierBitMark, 150000);              // 帧尾（超长 off 由驱动截断）
 
+    if (pb.overflow_) {
+        ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
+        return false;
+    }
     return SendPulseTrain(pb.buf_, pb.count_);
 }
 
 // ---------------- 标准 NEC（32 位）----------------
 bool IrTransmitter::SendNec(uint16_t address, uint8_t command) {
-    PulseBuilder pb(pulse_buf_);
+    PulseBuilder pb(pulse_buf_, kMaxPairs);
     pb.P(kNecHdrMark, kNecHdrSpace);
     pb.ByteLsb(address >> 8, kNecBitMark, kNecOneSpace, kNecZeroSpace);
     pb.ByteLsb(address & 0xFF, kNecBitMark, kNecOneSpace, kNecZeroSpace);
@@ -330,6 +345,10 @@ bool IrTransmitter::SendNec(uint16_t address, uint8_t command) {
     pb.ByteLsb((uint8_t)~command, kNecBitMark, kNecOneSpace, kNecZeroSpace);
     pb.P(kNecBitMark, 0);   // 帧结束位
 
+    if (pb.overflow_) {
+        ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
+        return false;
+    }
     return SendPulseTrain(pb.buf_, pb.count_);
 }
 

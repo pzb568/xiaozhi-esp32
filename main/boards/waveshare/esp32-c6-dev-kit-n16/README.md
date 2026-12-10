@@ -105,8 +105,9 @@ Elegoo 遥控器）预置了按键映射：
 `config.h` 的 `IR_NEC_CMD_*` 宏中重新编译即可。也可以在
 `IR_NEC_ADDRESS_FILTER` 填入遥控器地址，只响应指定遥控器。
 
-无法解析的帧会在日志中打印 `Unparsed IR frame (n bytes): .. ..`，
-方便确认模块的实际输出协议。
+无法解析的帧只在 DEBUG 级别打印 `Unparsed IR frame (n bytes): .. ..`（正常按键不会产生），
+需要确认模块实际输出协议时把 `CONFIG_LOG_DEFAULT_LEVEL` 设为 DEBUG，或运行时
+`esp_log_level_set("uart_nec", ESP_LOG_DEBUG)`。
 
 ## 语音控制红外设备（MCP 工具）
 

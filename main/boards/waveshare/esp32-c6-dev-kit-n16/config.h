@@ -32,7 +32,8 @@
 #define AUDIO_INPUT_GAIN 8.0f
 
 // 选择接线模式：Duplex（共用 BCLK/WS，接线最简）
-// ESP32-C6 只有 1 个 I2S 控制器，Simplex 不可用（会崩溃），必须 Duplex。
+// ESP32-C6 只有 1 个 I2S 控制器，Simplex 不可用（会崩溃 "invalid I2S port id"），必须 Duplex。
+// 下面的 AUDIO_I2S_METHOD_DUPLEX 是唯一支持的取值；#else 分支只作对照，不要启用。
 #define AUDIO_I2S_METHOD_DUPLEX
 
 #ifdef AUDIO_I2S_METHOD_DUPLEX
