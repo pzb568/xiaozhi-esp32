@@ -1,6 +1,7 @@
 #include "no_audio_codec.h"
 
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -295,6 +296,10 @@ int NoAudioCodec::Read(int16_t* dest, int samples) {
         // 另一 slot 为三态浮空残留（跟随上一 slot 末尾符号扩展位电平）。
         std::vector<int32_t> bit32_buffer(samples * 2);
         if (i2s_channel_read(rx_handle_, bit32_buffer.data(), samples * 2 * sizeof(int32_t), &bytes_read, kReadTimeoutMs) != ESP_OK) {
+            static uint32_t read_timeouts = 0;
+            if ((++read_timeouts % 20) == 1) {
+                ESP_LOGE(TAG, "[MicDiag] i2s read timeout cumulative=%u", (unsigned)read_timeouts);
+            }
             return 0;
         }
         // 读到奇数个 32 位字会让左右 slot 永久错位：补读 1 个字凑成完整帧。
@@ -332,8 +337,11 @@ int NoAudioCodec::Read(int16_t* dest, int samples) {
         // Slot 选择（实测结论，无需运行时判定）：INMP441 的 L/R 引脚接 GND，
         // 数据出现在 64-SCK 立体声帧的偶数索引 slot，另一 slot 只是三态残留。
         int idx = stereo_slot_index_;
+        int32_t raw_peak = 0;
         for (int i = 0; i < frames; i++) {
             int32_t value = bit32_buffer[i * 2 + idx] >> 12;
+            int32_t mag = value < 0 ? -value : value;
+            if (mag > raw_peak) raw_peak = mag;
             dest[i] = (value > INT16_MAX) ? INT16_MAX : (value < -INT16_MAX) ? -INT16_MAX : (int16_t)value;
         }
         // Soft-knee gain (integer math).
@@ -341,6 +349,52 @@ int NoAudioCodec::Read(int16_t* dest, int samples) {
             const int32_t gain_q8 = (int32_t)(input_gain_ * 256.0f);
             for (int i = 0; i < frames; i++) {
                 dest[i] = SoftGain(dest[i], gain_q8);
+            }
+        }
+
+        // ==== DIAG 分支专用统计，每秒一行（本分支不合并上游）====
+        // rate      实测到达 codec 输出的采样率，应 ≈ 24000；≈12000 说明帧结构只取到一半数据
+        // raw_peak  >>12 之后、增益之前的峰值；超过 32767 表示已经削顶
+        // peak rms2 dc  增益之后的时域统计（rms2 是均方，开方即 RMS）
+        // zcr       过零率：语音约 0.05~0.3，白噪声接近 0.5，纯静音恒为 0
+        {
+            static int64_t sum = 0, sum_sq = 0, zcr = 0, window_samples = 0;
+            static int64_t window_start_us = 0;
+            static int32_t peak_post = 0, raw_peak_window = 0, prev_sample = 0;
+            static uint32_t meter_windows = 0;
+            int64_t now_us = esp_timer_get_time();
+            if (window_start_us == 0) {
+                window_start_us = now_us;
+            }
+            if (raw_peak > raw_peak_window) raw_peak_window = raw_peak;
+            for (int i = 0; i < frames; i++) {
+                int32_t v = dest[i];
+                sum += v;
+                sum_sq += (int64_t)v * v;
+                int32_t mag = v < 0 ? -v : v;
+                if (mag > peak_post) peak_post = mag;
+                if ((v < 0) != (prev_sample < 0)) zcr++;
+                prev_sample = v;
+            }
+            window_samples += frames;
+            if (window_samples >= 24000) {
+                int64_t elapsed_us = now_us - window_start_us;
+                meter_windows++;
+                ESP_LOGW(TAG, "[MicDiag] #%u rate=%u raw_peak=%d peak=%d rms2=%lld dc=%lld zcr=%.4f slot=%d warmup=%d",
+                         (unsigned)meter_windows,
+                         (unsigned)(window_samples * 1000000 / (elapsed_us > 0 ? elapsed_us : 1)),
+                         (int)raw_peak_window, (int)peak_post,
+                         (long long)(sum_sq / window_samples),
+                         (long long)(sum / window_samples),
+                         (double)zcr / (double)window_samples,
+                         (int)stereo_slot_index_, (int)rx_warmup_frames_);
+                sum = 0;
+                sum_sq = 0;
+                zcr = 0;
+                window_samples = 0;
+                peak_post = 0;
+                raw_peak_window = 0;
+                window_start_us = now_us;
             }
         }
         return frames;
