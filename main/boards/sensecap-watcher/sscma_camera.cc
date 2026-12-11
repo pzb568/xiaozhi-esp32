@@ -665,12 +665,18 @@ bool SscmaCamera::SetVFlip(bool enabled) { return false; }
  * @param question 要向AI提出的关于图像的问题，将作为表单字段发送
  * @return 成功时返回服务器的 JSON 响应，失败时返回可读错误信息
  *
- * @note 调用此函数前必须先调用SetExplainUrl()设置服务器URL
+ * @note 旧入口使用SetExplainUrl()配置，新入口显式接收本次调用的URL和token
  * @note 函数会等待之前的编码线程完成后再开始新的处理
  * @warning 如果摄像头缓冲区为空或网络连接失败，将返回错误信息
  */
 std::expected<std::string, std::string> SscmaCamera::Explain(const std::string& question) {
-    if (explain_url_.empty()) {
+    return Explain(question, explain_url_, explain_token_);
+}
+
+std::expected<std::string, std::string> SscmaCamera::Explain(const std::string& question,
+                                                             const std::string& url,
+                                                             const std::string& token) {
+    if (url.empty()) {
         return std::unexpected("Image explain URL or token is not set");
     }
 
@@ -700,30 +706,53 @@ std::expected<std::string, std::string> SscmaCamera::Explain(const std::string& 
     // 配置HTTP客户端，使用分块传输编码
     http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     http->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
-    if (!explain_token_.empty()) {
-        http->SetHeader("Authorization", "Bearer " + explain_token_);
+    if (!token.empty()) {
+        http->SetHeader("Authorization", "Bearer " + token);
     }
     http->SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
     http->SetHeader("Transfer-Encoding", "chunked");
-    if (auto opened = http->Open("POST", explain_url_); !opened) {
+    if (auto opened = http->Open("POST", url); !opened) {
         ESP_LOGE(TAG, "Failed to connect to explain URL: %s", opened.error().ToString().c_str());
         return std::unexpected("Failed to connect to explain URL");
     }
 
+    auto write_or_fail = [&http](const char* data, size_t size) -> bool {
+        if (auto written = http->Write(data, size); !written) {
+            ESP_LOGE(TAG, "Failed to upload photo: %s", written.error().ToString().c_str());
+            return true;
+        }
+        return false;
+    };
+
     // 第一块：question字段
-    http->Write(question_field.c_str(), question_field.size());
+    if (write_or_fail(question_field.c_str(), question_field.size())) {
+        http->Close();
+        return std::unexpected("Failed to upload photo");
+    }
 
     // 第二块：文件字段头部
-    http->Write(file_header.c_str(), file_header.size());
+    if (write_or_fail(file_header.c_str(), file_header.size())) {
+        http->Close();
+        return std::unexpected("Failed to upload photo");
+    }
 
     // 第三块：JPEG数据
-    http->Write((const char*)jpeg_data_.buf, jpeg_data_.len);
+    if (write_or_fail((const char*)jpeg_data_.buf, jpeg_data_.len)) {
+        http->Close();
+        return std::unexpected("Failed to upload photo");
+    }
 
     // 第四块：multipart尾部
-    http->Write(multipart_footer.c_str(), multipart_footer.size());
+    if (write_or_fail(multipart_footer.c_str(), multipart_footer.size())) {
+        http->Close();
+        return std::unexpected("Failed to upload photo");
+    }
 
     // 结束块
-    http->Write("", 0);
+    if (write_or_fail("", 0)) {
+        http->Close();
+        return std::unexpected("Failed to upload photo");
+    }
 
     auto status_code = http->GetStatusCode();
     if (!status_code) {

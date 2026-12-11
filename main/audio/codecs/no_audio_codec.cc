@@ -4,8 +4,26 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "freertos/FreeRTOS.h"
 
 #define TAG "NoAudioCodec"
+
+// Integer soft-knee gain: linear up to kKnee, then smoothly compressed towards +-32767.
+// y = k + r*d/(d+r) for d = |x|-k (slope 1 at the knee, never overshoots). No floating point:
+// ESP32-C6 has no FPU, so double tanh() at 24 kHz would eat a large share of the CPU.
+static inline int16_t SoftGain(int16_t in, int32_t gain_q8) {
+    constexpr int32_t kKnee = 20000;
+    constexpr int32_t kMax = 32767;
+    int32_t x = ((int32_t)in * gain_q8) >> 8;
+    bool neg = x < 0;
+    int32_t a = neg ? -x : x;
+    if (a > kKnee) {
+        int32_t d = a - kKnee;
+        int32_t r = kMax - kKnee;
+        a = kKnee + (int32_t)(((int64_t)r * d) / (d + r));
+    }
+    return (int16_t)(neg ? -a : a);
+}
 
 NoAudioCodec::~NoAudioCodec() {
     if (rx_handle_ != nullptr) {
@@ -16,10 +34,18 @@ NoAudioCodec::~NoAudioCodec() {
     }
 }
 
-NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din) {
+NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws,
+                                       gpio_num_t dout, gpio_num_t din, bool stereo_slots) {
     duplex_ = true;
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
+
+    // 由板级构造参数决定是否使用标准 I2S 立体声帧结构（每帧 64 SCK）：
+    // INMP441 内部 Σ-Δ 调制器设计工作点为过采样率 64（SCK = 采样率 × 64）。
+    // 若用 mono 帧结构（每帧 32 SCK），SCK 减半 → 过采样率仅 32 →
+    // 内部抽取滤波器失配，大量高频量化噪声泄漏（实测 zcr 0.34、dc 漂移），
+    // 16kHz 时（过采样率 16）甚至完全失效输出静音。
+    stereo_slots_ = stereo_slots;
 
     i2s_chan_config_t chan_cfg = {
         .id = XIAOZHI_I2S_PORT(0),
@@ -36,25 +62,28 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)output_sample_rate_,
             .clk_src = I2S_CLK_SRC_DEFAULT,
+#if SOC_I2S_HW_VERSION_2
+            .ext_clk_freq_hz = 0,
+#endif
             .mclk_multiple = I2S_MCLK_MULTIPLE_256,
-			#ifdef   I2S_HW_VERSION_2
-				.ext_clk_freq_hz = 0,
-			#endif
 
         },
         .slot_cfg = {
             .data_bit_width = I2S_DATA_BIT_WIDTH_32BIT,
             .slot_bit_width = I2S_SLOT_BIT_WIDTH_AUTO,
-            .slot_mode = I2S_SLOT_MODE_MONO,
-            .slot_mask = I2S_STD_SLOT_LEFT,
+            // 槽位模式跟随 stereo_slots_（来自构造参数）：需要立体声帧结构的板子
+            // （WS = SCK/64，INMP441 内部过采样率恢复为设计值 64）传 true，
+            // 其余板子保持上游的 mono/LEFT，与软件单声道通路一致。
+            .slot_mode = stereo_slots_ ? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO,
+            .slot_mask = stereo_slots_ ? I2S_STD_SLOT_BOTH : I2S_STD_SLOT_LEFT,
             .ws_width = I2S_DATA_BIT_WIDTH_32BIT,
             .ws_pol = false,
             .bit_shift = true,
-            #ifdef   I2S_HW_VERSION_2
-                .left_align = true,
-                .big_endian = false,
-                .bit_order_lsb = false
-            #endif
+#if SOC_I2S_HW_VERSION_2
+            .left_align = true,
+            .big_endian = false,
+            .bit_order_lsb = false
+#endif
 
         },
         .gpio_cfg = {
@@ -72,7 +101,8 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
-    ESP_LOGI(TAG, "Duplex channels created");
+    ESP_LOGI(TAG, "Duplex channels created (%s frame, SCK=rate*%d)",
+             stereo_slots_ ? "stereo" : "mono", stereo_slots_ ? 64 : 32);
 }
 
 
@@ -97,10 +127,10 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)output_sample_rate_,
             .clk_src = I2S_CLK_SRC_DEFAULT,
+#if SOC_I2S_HW_VERSION_2
+            .ext_clk_freq_hz = 0,
+#endif
             .mclk_multiple = I2S_MCLK_MULTIPLE_256,
-			#ifdef   I2S_HW_VERSION_2
-				.ext_clk_freq_hz = 0,
-			#endif
 
         },
         .slot_cfg = {
@@ -111,11 +141,11 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
             .ws_width = I2S_DATA_BIT_WIDTH_32BIT,
             .ws_pol = false,
             .bit_shift = true,
-            #ifdef   I2S_HW_VERSION_2
-                .left_align = true,
-                .big_endian = false,
-                .bit_order_lsb = false
-            #endif
+#if SOC_I2S_HW_VERSION_2
+            .left_align = true,
+            .big_endian = false,
+            .bit_order_lsb = false
+#endif
 
         },
         .gpio_cfg = {
@@ -166,10 +196,10 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)output_sample_rate_,
             .clk_src = I2S_CLK_SRC_DEFAULT,
+#if SOC_I2S_HW_VERSION_2
+            .ext_clk_freq_hz = 0,
+#endif
             .mclk_multiple = I2S_MCLK_MULTIPLE_256,
-			#ifdef   I2S_HW_VERSION_2
-				.ext_clk_freq_hz = 0,
-			#endif
 
         },
         .slot_cfg = {
@@ -180,11 +210,11 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
             .ws_width = I2S_DATA_BIT_WIDTH_32BIT,
             .ws_pol = false,
             .bit_shift = true,
-            #ifdef   I2S_HW_VERSION_2
-                .left_align = true,
-                .big_endian = false,
-                .bit_order_lsb = false
-            #endif
+#if SOC_I2S_HW_VERSION_2
+            .left_align = true,
+            .big_endian = false,
+            .bit_order_lsb = false
+#endif
 
         },
         .gpio_cfg = {
@@ -217,11 +247,29 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
 
 int NoAudioCodec::Write(const int16_t* data, int samples) {
     std::lock_guard<std::mutex> lock(data_if_mutex_);
-    std::vector<int32_t> buffer(samples);
 
     // output_volume_: 0-100
     // volume_factor_: 0-65536
     int32_t volume_factor = pow(double(output_volume_) / 100.0, 2) * 65536;
+
+    size_t bytes_written;
+    if (stereo_slots_) {
+        // 立体声帧结构：同一份数据写入左右两个 slot。
+        // MAX98357 的 SD_MODE 接法不同会输出 L、R 或 (L+R)/2：只写一个 slot 时，
+        // (L+R)/2 模式下音量会减半（-6 dB），两个 slot 都写则任何接法音量都一致。
+        std::vector<int32_t> buffer(samples * 2, 0);
+        for (int i = 0; i < samples; i++) {
+            int64_t temp = int64_t(data[i]) * volume_factor; // 使用 int64_t 进行乘法运算
+            int32_t value = (temp > INT32_MAX) ? INT32_MAX : (temp < INT32_MIN) ? INT32_MIN : static_cast<int32_t>(temp);
+            buffer[i * 2] = value;
+            buffer[i * 2 + 1] = value;
+        }
+        ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * 2 * sizeof(int32_t), &bytes_written, portMAX_DELAY));
+        // 返回值与入参 samples 同单位：已写入硬件的帧数（立体声帧含两个 32bit 槽）。
+        return bytes_written / (2 * sizeof(int32_t));
+    }
+
+    std::vector<int32_t> buffer(samples);
     for (int i = 0; i < samples; i++) {
         int64_t temp = int64_t(data[i]) * volume_factor; // 使用 int64_t 进行乘法运算
         if (temp > INT32_MAX) {
@@ -233,7 +281,6 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
         }
     }
 
-    size_t bytes_written;
     ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * sizeof(int32_t), &bytes_written, portMAX_DELAY));
     return bytes_written / sizeof(int32_t);
 }
@@ -241,6 +288,63 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
 int NoAudioCodec::Read(int16_t* dest, int samples) {
     size_t bytes_read;
     constexpr uint32_t kReadTimeoutMs = 200;
+
+    if (stereo_slots_) {
+        // 立体声帧结构：每帧含两个 32-bit slot，DMA 按交错顺序存入缓冲。
+        // INMP441（L/R 引脚接 GND）只在其锁存 slot 输出有效数据，
+        // 另一 slot 为三态浮空残留（跟随上一 slot 末尾符号扩展位电平）。
+        std::vector<int32_t> bit32_buffer(samples * 2);
+        if (i2s_channel_read(rx_handle_, bit32_buffer.data(), samples * 2 * sizeof(int32_t), &bytes_read, kReadTimeoutMs) != ESP_OK) {
+            return 0;
+        }
+        // 读到奇数个 32 位字会让左右 slot 永久错位：补读 1 个字凑成完整帧。
+        if (bytes_read % (2 * sizeof(int32_t)) != 0 && bytes_read < samples * 2 * sizeof(int32_t)) {
+            size_t extra = 0;
+            i2s_channel_read(rx_handle_, (uint8_t*)bit32_buffer.data() + bytes_read,
+                             sizeof(int32_t), &extra, 20);
+            bytes_read += extra;
+            ESP_LOGD(TAG, "[I2S] odd word count, realigned (extra=%u)", (unsigned)extra);
+        }
+        int frames = bytes_read / (2 * sizeof(int32_t));
+
+        // 启用输入后的头 ~2 秒是饱和直流瞬态（RMS≈30000, dc≈25000）：
+        // 丢弃，不参与 slot 统计，也不送入唤醒引擎。
+        // 注意：不能返回全 0 数据——WakeNet 在阈值 0.4 下会把数字静音误判为唤醒词。
+        // 这里把剩余瞬态直接读空，然后返回 0（调用方视为"本次无数据"，不会送入引擎）。
+        if (rx_warmup_frames_ > 0) {
+            rx_warmup_frames_ -= frames;
+            while (rx_warmup_frames_ > 0) {
+                size_t br = 0;
+                if (i2s_channel_read(rx_handle_, bit32_buffer.data(),
+                                     samples * 2 * sizeof(int32_t), &br, kReadTimeoutMs) != ESP_OK) {
+                    break;
+                }
+                if (br == 0) {
+                    // 超时无数据：直接退出，避免持着 data_if_mutex_ 空转把输入任务饿死
+                    break;
+                }
+                rx_warmup_frames_ -= br / (2 * sizeof(int32_t));
+            }
+            if (rx_warmup_frames_ < 0) rx_warmup_frames_ = 0;
+            return 0;
+        }
+
+        // Slot 选择（实测结论，无需运行时判定）：INMP441 的 L/R 引脚接 GND，
+        // 数据出现在 64-SCK 立体声帧的偶数索引 slot，另一 slot 只是三态残留。
+        int idx = stereo_slot_index_;
+        for (int i = 0; i < frames; i++) {
+            int32_t value = bit32_buffer[i * 2 + idx] >> 12;
+            dest[i] = (value > INT16_MAX) ? INT16_MAX : (value < -INT16_MAX) ? -INT16_MAX : (int16_t)value;
+        }
+        // Soft-knee gain (integer math).
+        if (input_gain_ > 0) {
+            const int32_t gain_q8 = (int32_t)(input_gain_ * 256.0f);
+            for (int i = 0; i < frames; i++) {
+                dest[i] = SoftGain(dest[i], gain_q8);
+            }
+        }
+        return frames;
+    }
 
     std::vector<int32_t> bit32_buffer(samples);
     if (i2s_channel_read(rx_handle_, bit32_buffer.data(), samples * sizeof(int32_t), &bytes_read, kReadTimeoutMs) != ESP_OK) {
@@ -252,6 +356,15 @@ int NoAudioCodec::Read(int16_t* dest, int samples) {
         int32_t value = bit32_buffer[i] >> 12;
         dest[i] = (value > INT16_MAX) ? INT16_MAX : (value < -INT16_MAX) ? -INT16_MAX : (int16_t)value;
     }
+    // 应用输入增益：采用软压缩（soft-knee）而非硬截断，
+    // 低电平线性放大、高电平平滑压缩，避免削波产生的谐波失真。
+    // 整数 soft-knee（见 SoftGain）：小信号线性放大 gain 倍，大信号渐近到 ±32767 永不过冲。
+    if (input_gain_ > 0) {
+        const int32_t gain_q8 = (int32_t)(input_gain_ * 256.0f);
+        for (int i = 0; i < samples; i++) {
+            dest[i] = SoftGain(dest[i], gain_q8);
+        }
+    }
     return samples;
 }
 
@@ -262,6 +375,14 @@ void NoAudioCodec::EnableInput(bool enable) {
     }
     if (enable) {
         ESP_ERROR_CHECK(i2s_channel_enable(rx_handle_));
+        // 冷启动（上电后首次启用）丢弃约 2 秒饱和直流瞬态；
+        // 之后每轮对话重新启用只丢 ~200ms，避免削掉说话开头。
+        if (stereo_slots_) {
+            rx_warmup_frames_ = input_cold_start_ ? 2 * input_sample_rate_ : input_sample_rate_ / 5;
+        } else {
+            rx_warmup_frames_ = 0;
+        }
+        input_cold_start_ = false;
     } else {
         ESP_ERROR_CHECK(i2s_channel_disable(rx_handle_));
     }
@@ -306,10 +427,10 @@ NoAudioCodecSimplexPdm::NoAudioCodecSimplexPdm(int input_sample_rate, int output
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)output_sample_rate_,
             .clk_src = I2S_CLK_SRC_DEFAULT,
+#if SOC_I2S_HW_VERSION_2
+            .ext_clk_freq_hz = 0,
+#endif
             .mclk_multiple = I2S_MCLK_MULTIPLE_256,
-			#ifdef   I2S_HW_VERSION_2
-				.ext_clk_freq_hz = 0,
-			#endif
 
         },
         .slot_cfg = {
@@ -320,11 +441,11 @@ NoAudioCodecSimplexPdm::NoAudioCodecSimplexPdm(int input_sample_rate, int output
             .ws_width = I2S_DATA_BIT_WIDTH_32BIT,
             .ws_pol = false,
             .bit_shift = true,
-            #ifdef   I2S_HW_VERSION_2
-                .left_align = true,
-                .big_endian = false,
-                .bit_order_lsb = false
-            #endif
+#if SOC_I2S_HW_VERSION_2
+            .left_align = true,
+            .big_endian = false,
+            .bit_order_lsb = false
+#endif
 
         },
         .gpio_cfg = {

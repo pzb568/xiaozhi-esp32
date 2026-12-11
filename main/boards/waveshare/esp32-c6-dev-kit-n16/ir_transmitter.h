@@ -72,6 +72,9 @@ public:
     // 品牌名字符串转枚举（"gree"/"midea"/"haier"），失败返回 BRAND_GREE 并置 *ok=false
     static Brand BrandFromString(const char* name, bool* ok);
 
+    // 脉冲缓冲上限（最长需求：美的 48bit x 2 帧 + 头尾 ≈ 106 对）
+    static constexpr size_t kMaxPairs = 160;
+
 private:
     // 逐协议构造并发送
     bool SendGree(bool power_on, AcMode mode, int temp, int fan);
@@ -83,8 +86,6 @@ private:
     rmt_encoder_handle_t copy_encoder_ = nullptr;
     bool ready_ = false;
 
-    // 脉冲缓冲（最长需求：美的 48bit x 2 帧 + 头尾 ≈ 106 对）
-    static constexpr size_t kMaxPairs = 160;
     uint32_t pulse_buf_[kMaxPairs * 2];
 };
 
