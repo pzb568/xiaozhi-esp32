@@ -86,16 +86,24 @@ IrTransmitter::IrTransmitter(gpio_num_t tx_pin) : tx_pin_(tx_pin) {
         return;
     }
 
+    enabled_ = true;
     ready_ = true;
     ESP_LOGI(TAG, "IR transmitter ready: gpio=%d, 38kHz carrier, 48 symbols/channel", (int)tx_pin_);
 }
 
 IrTransmitter::~IrTransmitter() {
+    std::lock_guard<std::mutex> lock(tx_mutex_);
     if (tx_channel_ != nullptr) {
+        if (enabled_) {
+            rmt_disable(tx_channel_);
+            enabled_ = false;
+        }
         rmt_del_channel(tx_channel_);
+        tx_channel_ = nullptr;
     }
     if (copy_encoder_ != nullptr) {
         rmt_del_encoder(copy_encoder_);
+        copy_encoder_ = nullptr;
     }
 }
 
@@ -121,6 +129,11 @@ static bool TransmitChunk(rmt_channel_handle_t chan, rmt_encoder_handle_t enc,
 }
 
 bool IrTransmitter::SendPulseTrain(const uint32_t* pairs, size_t pair_count) {
+    std::lock_guard<std::mutex> lock(tx_mutex_);
+    return SendPulseTrainLocked(pairs, pair_count);
+}
+
+bool IrTransmitter::SendPulseTrainLocked(const uint32_t* pairs, size_t pair_count) {
     if (!ready_) {
         ESP_LOGE(TAG, "IR transmitter not ready");
         return false;
@@ -242,7 +255,7 @@ bool IrTransmitter::SendGree(bool power_on, AcMode mode, int temp, int fan) {
         ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
         return false;
     }
-    return SendPulseTrain(pb.buf_, pb.count_);
+    return SendPulseTrainLocked(pb.buf_, pb.count_);
 }
 
 // ---------------- 美的（Midea）----------------
@@ -267,16 +280,16 @@ bool IrTransmitter::SendMidea(bool power_on, AcMode mode, int temp, int fan) {
     s[4] = (midea_mode & 0x07) | ((fan & 0x03) << 3) | ((power_on ? 1 : 0) << 7);
     // B5: Type(3)=0 普通 | Header(5)=0b10100
     s[5] = 0b10100 << 3;
-    // B0: Sum = 256 - Σ(reverseBits(B1..B5))
+    // B0: Sum = reverseBits(256 - Σ(reverseBits(B1..B5)))
     uint8_t sum = 0;
     for (int i = 1; i < 6; i++) sum += ReverseBits8(s[i]);
-    s[0] = (uint8_t)(256 - sum);
+    s[0] = ReverseBits8(static_cast<uint8_t>(256 - sum));
 
-    // 美的协议：整帧发两遍，第二遍为第一遍的反码
+    // 美的协议：整帧从最高字节 s[5] 到 s[0] 发两遍，第二遍为第一遍的反码
     PulseBuilder pb(pulse_buf_, kMaxPairs);
     for (int pass = 0; pass < 2; pass++) {
         pb.P(kMideaHdrMark, kMideaHdrSpace);
-        for (int i = 0; i < 6; i++) {
+        for (int i = 5; i >= 0; i--) {
             uint8_t v = pass == 0 ? s[i] : (uint8_t)~s[i];
             pb.ByteMsb(v, kMideaBitMark, kMideaOneSpace, kMideaZeroSpace);
         }
@@ -287,7 +300,7 @@ bool IrTransmitter::SendMidea(bool power_on, AcMode mode, int temp, int fan) {
         ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
         return false;
     }
-    return SendPulseTrain(pb.buf_, pb.count_);
+    return SendPulseTrainLocked(pb.buf_, pb.count_);
 }
 
 // ---------------- 海尔（Haier HSU07-HEA03）----------------
@@ -313,7 +326,7 @@ bool IrTransmitter::SendHaier(bool power_on, AcMode mode, int temp, int fan) {
     s[3] = 0x00;                                     // 时钟分钟（未用）
     s[4] = 0x00;                                     // 关机定时（未用）
     s[5] = haier_fan << 6;                           // 风速在高 2 位
-    s[6] = haier_mode & 0x07;                        // 模式在高 3 位
+    s[6] = (haier_mode & 0x07) << 5;                 // 模式在高 3 位（低 5 位为 OnHours）
     s[7] = 0x00;                                     // 开机定时（未用）
     // B8: 前 8 字节累加和
     uint8_t sum = 0;
@@ -332,11 +345,12 @@ bool IrTransmitter::SendHaier(bool power_on, AcMode mode, int temp, int fan) {
         ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
         return false;
     }
-    return SendPulseTrain(pb.buf_, pb.count_);
+    return SendPulseTrainLocked(pb.buf_, pb.count_);
 }
 
 // ---------------- 标准 NEC（32 位）----------------
 bool IrTransmitter::SendNec(uint16_t address, uint8_t command) {
+    std::lock_guard<std::mutex> lock(tx_mutex_);
     PulseBuilder pb(pulse_buf_, kMaxPairs);
     pb.P(kNecHdrMark, kNecHdrSpace);
     pb.ByteLsb(address >> 8, kNecBitMark, kNecOneSpace, kNecZeroSpace);
@@ -349,7 +363,7 @@ bool IrTransmitter::SendNec(uint16_t address, uint8_t command) {
         ESP_LOGE(TAG, "IR pulse buffer overflow — frame not sent");
         return false;
     }
-    return SendPulseTrain(pb.buf_, pb.count_);
+    return SendPulseTrainLocked(pb.buf_, pb.count_);
 }
 
 bool IrTransmitter::SendAcCommand(Brand brand, bool power_on, AcMode mode,
@@ -360,6 +374,7 @@ bool IrTransmitter::SendAcCommand(Brand brand, bool power_on, AcMode mode,
     if (fan < 0) fan = 0;
     if (fan > 3) fan = 3;
 
+    std::lock_guard<std::mutex> lock(tx_mutex_);
     switch (brand) {
         case BRAND_GREE:
             return SendGree(power_on, mode, temperature, fan);

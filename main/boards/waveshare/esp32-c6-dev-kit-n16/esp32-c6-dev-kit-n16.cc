@@ -79,39 +79,44 @@ private:
     }
 
     void HandleIrCommand(uint16_t address, uint8_t command) {
+        // HandleIrCommand runs in the uart_nec FreeRTOS task; dispatch state/UI/volume
+        // mutations to the main loop per AGENTS.md.
+        auto& app = Application::GetInstance();
         switch (command) {
             case IR_NEC_CMD_CHAT_TOGGLE:
-            case IR_NEC_CMD_CHAT_TOGGLE2: {
-                auto& app = Application::GetInstance();
-                if (app.GetDeviceState() == kDeviceStateStarting) {
-                    EnterWifiConfigMode();
-                    return;
-                }
-                app.ToggleChatState();
+            case IR_NEC_CMD_CHAT_TOGGLE2:
+                app.Schedule([this]() {
+                    auto& app = Application::GetInstance();
+                    if (app.GetDeviceState() == kDeviceStateStarting) {
+                        EnterWifiConfigMode();
+                        return;
+                    }
+                    app.ToggleChatState();
+                });
                 break;
-            }
             case IR_NEC_CMD_VOLUME_UP:
             case IR_NEC_CMD_VOLUME_UP2:
-                ChangeVolume(10);
+                app.Schedule([this]() { ChangeVolume(10); });
                 break;
             case IR_NEC_CMD_VOLUME_DOWN:
             case IR_NEC_CMD_VOLUME_DOWN2:
-                ChangeVolume(-10);
+                app.Schedule([this]() { ChangeVolume(-10); });
                 break;
-            case IR_NEC_CMD_MUTE: {
-                auto codec = GetAudioCodec();
-                int volume = codec->output_volume();
-                if (volume > 0) {
-                    codec->SetOutputVolume(0);
-                    ESP_LOGI(TAG, "Muted");
-                } else {
-                    codec->SetOutputVolume(50);
-                    ESP_LOGI(TAG, "Unmuted, volume: 50");
-                }
+            case IR_NEC_CMD_MUTE:
+                app.Schedule([this]() {
+                    auto codec = GetAudioCodec();
+                    int volume = codec->output_volume();
+                    if (volume > 0) {
+                        codec->SetOutputVolume(0);
+                        ESP_LOGI(TAG, "Muted");
+                    } else {
+                        codec->SetOutputVolume(50);
+                        ESP_LOGI(TAG, "Unmuted, volume: 50");
+                    }
+                });
                 break;
-            }
             case IR_NEC_CMD_WIFI_CONFIG:
-                EnterWifiConfigMode();
+                app.Schedule([this]() { EnterWifiConfigMode(); });
                 break;
             default:
                 // 未知按键：打印键值，便于用户在 config.h 中补充映射
@@ -241,15 +246,10 @@ public:
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS,
             AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, true);
-        // 麦克风输入增益 ×8 + tanh 软压缩（在 no_audio_codec.cc Read 中应用），
-        // 2026-10-06 真机实证唤醒成功所用的配置
+        // 麦克风输入增益 ×8 + 整数 soft-knee 软限幅（见 no_audio_codec.cc SoftGain）
         audio_codec.SetInputGain(AUDIO_INPUT_GAIN);
 #else
-        // 简单模式：功放与麦克风各自独立时钟
-        static NoAudioCodecSimplex audio_codec(
-            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
-            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+#error "ESP32-C6 only has one I2S peripheral; AUDIO_I2S_METHOD_DUPLEX is required"
 #endif
         return &audio_codec;
     }

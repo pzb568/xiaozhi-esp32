@@ -1,9 +1,11 @@
 #ifndef _UART_NEC_REMOTE_H_
 #define _UART_NEC_REMOTE_H_
 
+#include <atomic>
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <functional>
 
@@ -69,6 +71,8 @@ private:
     uint16_t address_filter_;
     uint8_t cmd_addr_;
     TaskHandle_t task_handle_ = nullptr;
+    SemaphoreHandle_t task_done_sem_ = nullptr;
+    std::atomic<bool> stop_requested_{false};
     CommandHandler command_handler_ = nullptr;
 
     // 长按重复码节流
@@ -76,8 +80,8 @@ private:
     int64_t last_command_time_us_ = 0;
     bool has_last_command_ = false;
 
-    // 发射自抑制：发射后短时间内的 RX 数据视为回波忽略
-    volatile int64_t last_tx_time_us_ = 0;
+    // 发射自抑制：发射后短时间内的 RX 数据视为回波忽略（32 位平台需 atomic 保证 64 位读写安全）
+    std::atomic<int64_t> last_tx_time_us_{0};
 
     static constexpr size_t kMaxFrameLen = 16;
     static constexpr int kFrameGapMs = 15;        // 字节间超时（分帧）
