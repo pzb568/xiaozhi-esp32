@@ -718,7 +718,11 @@ void Application::InitializeProtocol() {
                         // Gate the microphone before releasing any audio to the decoder.
                         if (listening_mode_ != kListeningModeRealtime) {
                             audio_service_.EnableVoiceProcessing(false);
-                            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                            // Only AFE wake word can be detected in speaking mode, unless the
+                            // board opts in to wake word detection during playback.
+                            audio_service_.EnableWakeWordDetection(
+                                audio_service_.IsAfeWakeWord() ||
+                                Board::GetInstance().ShouldDetectWakeWordDuringPlayback());
                         }
                         audio_service_.ResetDecoder();
                     }
@@ -1273,7 +1277,8 @@ void Application::HandleStateChangedEvent() {
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord() ||
+                                                   board.ShouldDetectWakeWordDuringPlayback());
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
@@ -1404,6 +1409,8 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     audio_service_.EnableVoiceProcessing(false);
+    // Upstream behaviour on purpose: the notification path releases the wake
+    // word model right after, so enabling detection here would be undone.
     audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
     audio_service_.ReleaseWakeWordResources();
     while (audio_service_.PopPacketFromSendQueue()) {

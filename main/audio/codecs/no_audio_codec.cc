@@ -312,6 +312,7 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
             buffer[i * 2 + 1] = value;
         }
         ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * 2 * sizeof(int32_t), &bytes_written, portMAX_DELAY));
+        RecordTxWrite();
         // 返回值与入参 samples 同单位：已写入硬件的帧数（立体声帧含两个 32bit 槽）。
         return bytes_written / (2 * sizeof(int32_t));
     }

@@ -63,6 +63,10 @@ struct Protocol {
 } proto;
 enum { kDeviceStateListening, kDeviceStateSpeaking, kDeviceStateIdle, kDeviceStateNotifying };
 enum { kListeningModeAutoStop, kListeningModeManualStop, kListeningModeRealtime };
+struct Board {
+    static Board& GetInstance(){static Board b; return b;}
+    bool ShouldDetectWakeWordDuringPlayback() const {return false;}
+};
 struct Application {
     std::shared_ptr<Protocol> protocol_{&proto, [](Protocol*){}};
     bool pending_listening_start_=false, play_popup_on_listening_=false;
