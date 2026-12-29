@@ -2,7 +2,7 @@
 
 #include <cassert>
 #include <cstring>
-#include <sstream>
+#include <string_view>
 #include <vector>
 
 #include <esp_heap_caps.h>
@@ -75,6 +75,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     if (models_ != nullptr && models_->num > 0) {
         wakenet_model_name = esp_srmodel_filter(models_, ESP_WN_PREFIX, nullptr);
         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
+        wake_word_model_name_ = wakenet_model_name != nullptr ? wakenet_model_name : "";
         for (int i = 0; i < models_->num; ++i) {
             ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
         }
@@ -99,23 +100,6 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     } else if (wakenet_model_name != nullptr) {
         wake_detector_ = WakeDetector::kWakeNet;
-        for (int i = 0; i < models_->num; ++i) {
-            char* name = models_->model_name[i];
-            if (name == nullptr || strncmp(name, ESP_WN_PREFIX, strlen(ESP_WN_PREFIX)) != 0) {
-                continue;
-            }
-            auto words = esp_srmodel_get_wake_words(models_, name);
-            if (words == nullptr) {
-                continue;
-            }
-            std::stringstream stream(words);
-            std::string word;
-            while (std::getline(stream, word, ';')) {
-                if (!word.empty()) {
-                    wake_words_.push_back(word);
-                }
-            }
-        }
 #if CONFIG_SEND_WAKE_WORD_DATA
         if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
             ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
@@ -173,6 +157,29 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
         if (wakenet_models.size() > 1) {
             afe_config->wakenet_model_name_2 = wakenet_models[1];
+        }
+        // Only the two models selected above are active in the AFE.
+        wake_words_.clear();
+        for (auto name : {afe_config->wakenet_model_name, afe_config->wakenet_model_name_2}) {
+            if (name == nullptr) {
+                continue;
+            }
+            auto words = esp_srmodel_get_wake_words(models_, name);
+            if (words == nullptr) {
+                continue;
+            }
+            std::string_view remaining(words);
+            while (!remaining.empty()) {
+                const auto end = remaining.find(';');
+                const auto word = remaining.substr(0, end);
+                if (!word.empty()) {
+                    wake_words_.emplace_back(word);
+                }
+                if (end == std::string_view::npos) {
+                    break;
+                }
+                remaining.remove_prefix(end + 1);
+            }
         }
     }
     afe_config->agc_init = false;
@@ -310,6 +317,18 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
 }
 
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
+
+std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
+    return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
+}
+
+std::string AfeAudioEngine::GetWakeWordModelName() const {
+    // Expose the WakeNet id only when WakeNet is the active detector. When the
+    // model list carries a MultiNet model it takes precedence, and the startup
+    // hint must fall back to the phrases MultiNet reports instead of
+    // advertising a WakeNet phrase the device does not answer to.
+    return wake_detector_ == WakeDetector::kWakeNet ? wake_word_model_name_ : std::string{};
+}
 
 bool AfeAudioEngine::IsWakeWordDetectionEnabled() const {
     return event_group_ != nullptr && (xEventGroupGetBits(event_group_) & kWakeWordEnabled) != 0;

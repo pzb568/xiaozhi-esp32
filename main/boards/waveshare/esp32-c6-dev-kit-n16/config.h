@@ -11,16 +11,28 @@
  *   - INMP441 I2S 麦克风模块（音频输入）
  *   - NEC 红外解码模块（UART 输出，音频遥控）
  *
- * 默认使用 Duplex（全双工共用 BCLK/WS）接线方式，INMP441 与 MAX98357
- * 共用一组时钟线，只需 4 根信号线。如需 Simplex（各自独立时钟），
- * 注释掉下面的 AUDIO_I2S_METHOD_SIMPLEX_DUPLEX 宏即可（见 README）。
+ * 固定使用 Duplex（全双工共用 BCLK/WS）接线方式，INMP441 与 MAX98357
+ * 共用一组时钟线，只需 4 根信号线（ESP32-C6 仅 1 个 I2S 控制器，不支持 Simplex）。
  */
 
+// ESP32-C6 只有一个 I2S 控制器（I2S_NUM_0），无法使用 Simplex（需要两个端口：
+// 功放 port0 + 麦克风 port1）——实测直接崩溃 "invalid I2S port id"。
+// 因此本板必须用 Duplex 全双工共用 BCLK/WS（上游无独立 codec 芯片板的标准方案）。
+// 采样率 24000：INMP441 SCK 下限 0.5MHz，16kHz 时 f_SCK=512kHz 太接近临界。
 #define AUDIO_INPUT_SAMPLE_RATE  24000
 #define AUDIO_OUTPUT_SAMPLE_RATE 24000
 
-// 选择接线模式：默认 Duplex（共用时钟，接线最简）
-// 如需 Simplex（功放/麦克风各用一组 BCLK/WS），注释掉下面这行
+// 麦克风输入增益（线性倍数）。
+// 原始 32 位采样右移 12 位（>>12）截断到 16 位：相比直接取高 16 位（>>16），
+// 相当于保留了额外 4 位（约 +24dB 放大）；随后 AUDIO_INPUT_GAIN 再做 SoftGain 放大，
+// 底噪与信号会被同一倍数放大 —— 加大该值并不会改善信噪比。
+// SoftGain 阶段带软限幅（拐点 20000）：小信号线性放大，大信号渐近到 ±32767 不过冲。
+// 说话削波时试 2 或 4；声音太小时再加大。
+#define AUDIO_INPUT_GAIN 8.0f
+
+// 选择接线模式：Duplex（共用 BCLK/WS，接线最简）
+// ESP32-C6 只有 1 个 I2S 控制器，Simplex 不可用（会崩溃 "invalid I2S port id"），必须 Duplex。
+// 下面的 AUDIO_I2S_METHOD_DUPLEX 是唯一支持的取值；#else 分支只作对照，不要启用。
 #define AUDIO_I2S_METHOD_DUPLEX
 
 #ifdef AUDIO_I2S_METHOD_DUPLEX

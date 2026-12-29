@@ -6,6 +6,7 @@
 #include <driver/gpio.h>
 #include <driver/rmt_tx.h>
 #include <driver/rmt_encoder.h>
+#include <mutex>
 
 /*
  * 红外发射驱动（RMT 外设，38kHz 载波自动调制）
@@ -72,19 +73,23 @@ public:
     // 品牌名字符串转枚举（"gree"/"midea"/"haier"），失败返回 BRAND_GREE 并置 *ok=false
     static Brand BrandFromString(const char* name, bool* ok);
 
+    // 脉冲缓冲上限（最长需求：美的 48bit x 2 帧 + 头尾 ≈ 106 对）
+    static constexpr size_t kMaxPairs = 160;
+
 private:
-    // 逐协议构造并发送
+    // 逐协议构造并发送（调用前必须持有 tx_mutex_）
     bool SendGree(bool power_on, AcMode mode, int temp, int fan);
     bool SendMidea(bool power_on, AcMode mode, int temp, int fan);
     bool SendHaier(bool power_on, AcMode mode, int temp, int fan);
+    bool SendPulseTrainLocked(const uint32_t* pairs, size_t pair_count);
 
     gpio_num_t tx_pin_;
     rmt_channel_handle_t tx_channel_ = nullptr;
     rmt_encoder_handle_t copy_encoder_ = nullptr;
+    bool enabled_ = false;
     bool ready_ = false;
 
-    // 脉冲缓冲（最长需求：美的 48bit x 2 帧 + 头尾 ≈ 106 对）
-    static constexpr size_t kMaxPairs = 160;
+    std::mutex tx_mutex_;
     uint32_t pulse_buf_[kMaxPairs * 2];
 };
 

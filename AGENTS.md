@@ -4,7 +4,7 @@
 
 XiaoZhi is an ESP-IDF C/C++ voice-assistant firmware supporting many chips, boards, displays, audio devices, and network transports. A build selects exactly one board implementation.
 
-Use ESP-IDF v6.1 when possible. The minimum supported SDK is ESP-IDF v6.0.1. IDF 5.x is not supported.
+Use the ESP-IDF `release/v6.1` branch when possible. The minimum supported SDK is ESP-IDF v6.0.1. IDF 5.x is not supported.
 
 ## Architecture
 
@@ -35,6 +35,7 @@ Read the closest existing implementation before adding a new one. Prefer the nar
 - Keep shared message semantics in `Protocol`; verify both transports when changing its contract.
 - Validate network input and preserve `cJSON` ownership. NVS keys are persistent API and require migration when changed.
 - Guard target-specific features with Kconfig/component rules. Do not assume every target has PSRAM or S3/P4 resources.
+- Respect the tight SRAM budget: some no-PSRAM boards have only ~10–20 KB of free SRAM at runtime. Keep shared/core code lean and avoid unnecessary tasks, static state, or large/baseline heap allocations (e.g., `std::deque`). See `CONTRIBUTING.md`.
 - Do not manually edit generated/vendor output: `build/`, `releases/`, `managed_components/`, `components/`, `sdkconfig*`, `main/assets/lang_config.h`, or generated mmap headers.
 - Format only touched C/C++ files with the repository `.clang-format`; avoid unrelated mass formatting.
 
@@ -84,6 +85,7 @@ The build script changes local `sdkconfig` and build state. Do not assume the bu
 ## Authoritative Documentation
 
 - Overview and SDK policy: `README.md`
+- Contribution & review guidelines: `CONTRIBUTING.md` (`CONTRIBUTING_zh.md`)
 - Board guide: `docs/custom-board.md`
 - Audio design: `main/audio/README.md`
 - Code style: `docs/code_style.md`
